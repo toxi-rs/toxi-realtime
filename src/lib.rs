@@ -19,7 +19,10 @@ pub use pubsub::{PubSub, Subscriber, Channel};
 /// Re-export of event types.
 pub use event::{Event, EventType};
 /// Re-export of WebSocket types.
-pub use websocket::{WebSocketConnection, WebSocketManager, Message, WebSocketError};
+pub use websocket::{
+    Received, Subscription, WebSocketConnection, WebSocketError, WebSocketManager,
+    Message, DEFAULT_CHANNEL_CAPACITY,
+};
 /// Re-export of the WebSocket stream type.
 pub use tokio_tungstenite::WebSocketStream;
 

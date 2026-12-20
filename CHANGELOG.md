@@ -6,6 +6,20 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-20
 
+### Added
+
+- `WebSocketConnection::with_capacity` and `WebSocketManager::with_capacity`, so the per-connection message buffer is the application's to size. `DEFAULT_CHANNEL_CAPACITY` is 100, which is what it has always been, and `WebSocketManager::connect` opens a connection at the manager's size and registers it in one call.
+- `Subscription`, what a connection now hands back, and `Received`, what comes off it. `Received::Lagged { count }` says how many messages the buffer overwrote while the reader was behind, and `Subscription::missed` is the running total. `Subscription::next_message` is there for the cases where losing messages is acceptable, and `into_inner` gives back the raw `broadcast::Receiver`.
+- `WebSocketError::Closed`, which is what `Subscription::recv` returns once the connection is gone.
+
+### Fixed
+
+- A client that stopped reading lost messages with nothing to say so. Measured against a socket that read nothing: 400 posted, 268 arrived, ids 140 to 271 gone and one lag notice for the lot. The buffer was a hardcoded `broadcast::channel(100)` with no way to change it, and the gap reached the application as a `RecvError` it was free to ignore. The buffer is configurable now and the gap is a variant of the ordinary result rather than an error, so it cannot be skipped past without a decision. The same run with a 1024 slot buffer: 400 posted, 400 arrived, 0 missing.
+
+### Changed
+
+- **Breaking:** `WebSocketConnection::new` returns `(Self, Subscription)` where it returned `(Self, broadcast::Receiver<Message>)`. `Subscription::into_inner()` gives the receiver back for code that wants it unchanged. See BREAKING-4.0.0.md.
+
 ### Changed
 
 - **Breaking:** moved to the 4 series with the rest of the framework. No API
