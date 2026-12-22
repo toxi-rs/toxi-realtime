@@ -22,11 +22,14 @@ toxi = { version = "4", features = ["realtime"] }
 - [Messages](#messages)
 - [Backpressure, and the client that stops reading](#backpressure-and-the-client-that-stops-reading)
 - [Sizing the buffer](#sizing-the-buffer)
-- [Driving a real socket](#driving-a-real-socket)
+- [Driving a real socket](#driving-a-real-socket), in full in
+  [docs/driving-a-socket.md](docs/driving-a-socket.md)
 - [The manager: broadcast and per-user sends](#the-manager-broadcast-and-per-user-sends)
 - [Rooms](#rooms)
 - [Pub/sub](#pubsub)
 - [Server-sent events](#server-sent-events)
+
+The server-sent event format in full is in [docs/sse.md](docs/sse.md).
 
 ## What this crate is and is not
 
@@ -274,66 +277,17 @@ underneath allows.
 
 ## Driving a real socket
 
-The loop is yours. Split it in two, so a slow write cannot block reads:
-the read half takes frames off the socket and feeds
-`Message::from_ws_message` into your application, and the write half takes
-messages off the `Subscription` and writes `Message::to_ws_message` out.
+Split the loop in two, so a slow write cannot block reads. The read half
+takes frames off the socket and feeds `Message::from_ws_message` into your
+application; the write half takes messages off the `Subscription` and
+writes `Message::to_ws_message` out, handling `Received::Lagged` as above.
 
-The write half is where everything in this crate meets the socket, and it
-is small enough to show in full. `write` here stands for whatever your
-socket sink is:
+Register the connection with a `WebSocketManager` before you start, and
+remove it when the loop exits, so `broadcast` and `send_to_user` only ever
+reach sockets that are being read.
 
-```rust
-use toxi_realtime::{Message, Received, Subscription, WebSocketError};
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-
-async fn write_half<W, F>(mut sub: Subscription, mut write: W, snapshot: F)
-where
-    W: FnMut(WsMessage),
-    F: Fn() -> Message,
-{
-    loop {
-        match sub.recv().await {
-            Ok(Received::Message(Message::Close)) => break,
-            Ok(Received::Message(msg)) => match msg.to_ws_message() {
-                Ok(frame) => write(frame),
-                // A Json payload that will not serialise. Drop the one
-                // message rather than the connection.
-                Err(e) => eprintln!("undeliverable: {e}"),
-            },
-            Ok(Received::Lagged { count }) => {
-                eprintln!("{count} dropped, resending the snapshot");
-                if let Ok(frame) = snapshot().to_ws_message() {
-                    write(frame);
-                }
-            }
-            // Every sender is gone. Nothing more is coming.
-            Err(WebSocketError::Closed) => break,
-            Err(e) => {
-                eprintln!("subscription ended: {e}");
-                break;
-            }
-        }
-    }
-}
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-# use toxi_realtime::WebSocketConnection;
-let (conn, sub) = WebSocketConnection::new(None);
-conn.send(Message::text("one"))?;
-conn.send(Message::Close)?;
-
-let mut written = Vec::new();
-write_half(sub, |frame| written.push(frame), || Message::text("{}")).await;
-assert_eq!(written.len(), 1, "the Close ended the loop");
-# Ok(())
-# }
-```
-
-Register the connection with a `WebSocketManager` before you start the
-loop and remove it when the loop exits, so `broadcast` and `send_to_user`
-only ever reach sockets that are being read.
+[docs/driving-a-socket.md](docs/driving-a-socket.md) has the write half in
+full, including what to do with each arm.
 
 ## The manager: broadcast and per-user sends
 
@@ -496,38 +450,21 @@ subscribers once the last `Arc<Channel>` goes.
 
 ## Server-sent events
 
-`SseEvent` formats the wire format. It does not open a connection or hold
-a stream:
+`SseEvent` builds the `text/event-stream` wire format. It does not open a
+connection and does not hold a stream:
 
 ```rust
 use toxi_realtime::SseEvent;
 
 # fn main() {
-let event = SseEvent::new("Hello")
-    .id("42")
-    .event("greeting")
-    .retry(5000);
-
-assert_eq!(
-    event.to_sse_string(),
-    "id: 42\nevent: greeting\nretry: 5000\ndata: Hello\n\n",
-);
-
-// Multi-line data becomes one data: line each, as the format requires.
-let multi = SseEvent::new("one\ntwo");
-assert_eq!(multi.to_sse_string(), "data: one\ndata: two\n\n");
+let event = SseEvent::new("Hello").id("42").event("greeting");
+assert_eq!(event.to_sse_string(), "id: 42\nevent: greeting\ndata: Hello\n\n");
 # }
 ```
 
-`SseEvent::json` serialises a value into the data field. The field order in
-the output is id, event, retry, then data, and the blank line at the end is
-what tells the browser the event is complete.
-
-`SseConfig` carries a `keep_alive` of 30 seconds and a `retry` of 3000
-milliseconds. `SseStream` holds one and gives it back through `config()`;
-producing the bytes and writing them to a response is the application's,
-so read `SseConfig` as the settings you are expected to honour rather than
-as settings something here is applying for you.
+`SseConfig` carries the `keep_alive` and `retry` an endpoint is expected to
+honour, and `SseStream` holds one. Writing the bytes to a response is the
+application's. See [docs/sse.md](docs/sse.md).
 
 [Docs](https://rust-toxi.dev/docs/toxi-realtime) ·
 [Repo](https://github.com/toxi-rs/toxi-realtime) ·

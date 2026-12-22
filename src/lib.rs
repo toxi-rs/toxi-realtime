@@ -133,4 +133,10 @@ pub type Result<T> = std::result::Result<T, RealtimeError>;
 mod prose {
     #[doc = include_str!("../README.md")]
     pub struct Readme;
+
+    #[doc = include_str!("../docs/sse.md")]
+    pub struct Sse;
+
+    #[doc = include_str!("../docs/driving-a-socket.md")]
+    pub struct DrivingASocket;
 }
