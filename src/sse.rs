@@ -1,4 +1,19 @@
-//! Server-Sent Events (SSE) support
+//! Server-sent event formatting.
+//!
+//! [`SseEvent`] builds the wire format. It does not open a connection and
+//! does not hold a stream.
+//!
+//! ```rust
+//! use toxi_realtime::SseEvent;
+//!
+//! # fn main() {
+//! let event = SseEvent::new("Hello").id("42").event("greeting").retry(5000);
+//! assert_eq!(
+//!     event.to_sse_string(),
+//!     "id: 42\nevent: greeting\nretry: 5000\ndata: Hello\n\n",
+//! );
+//! # }
+//! ```
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -50,7 +65,11 @@ impl SseEvent {
         self
     }
 
-    /// Format as SSE text
+    /// Render the event in the `text/event-stream` format.
+    ///
+    /// Fields come out in the order id, event, retry, data, each line
+    /// of a multi-line body gets its own `data:` line, and the trailing
+    /// blank line is what tells the browser the event is complete.
     pub fn to_sse_string(&self) -> String {
         let mut result = String::new();
 
@@ -76,7 +95,10 @@ impl SseEvent {
     }
 }
 
-/// SSE stream configuration
+/// The settings a server-sent event endpoint is expected to honour.
+///
+/// Nothing here applies them for you. `keep_alive` defaults to 30 seconds
+/// and `retry` to 3000 milliseconds.
 #[derive(Debug, Clone)]
 pub struct SseConfig {
     /// Keep-alive interval
@@ -94,7 +116,11 @@ impl Default for SseConfig {
     }
 }
 
-/// SSE stream wrapper (placeholder for actual stream implementation)
+/// Carries an [`SseConfig`].
+///
+/// It holds the configuration and gives it back through
+/// [`config`](Self::config). Producing the bytes and writing them to a
+/// response is the application's.
 pub struct SseStream {
     config: SseConfig,
 }

@@ -1,11 +1,49 @@
-//! Pub/Sub messaging system
+//! Named broadcast channels carrying [`Event`]s, inside one process.
+//!
+//! ```rust
+//! use serde_json::json;
+//! use toxi_realtime::{Event, PubSub};
+//!
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let pubsub = PubSub::new();
+//! let mut sub = pubsub.subscribe("news").await;
+//!
+//! let delivered = pubsub
+//!     .publish("news", Event::message("news", json!({"body": "hi"})))
+//!     .await?;
+//! assert_eq!(delivered, 1);
+//!
+//! let event = sub.recv().await?;
+//! assert_eq!(event.data["body"], "hi");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Subscribe before you publish
+//!
+//! A broadcast channel delivers to the receivers that exist when the event
+//! is sent. An event published to a channel nobody is listening to is not
+//! queued for a subscriber that arrives later: it is
+//! [`RealtimeError::SendError`](crate::RealtimeError::SendError), naming
+//! the channel. Read an error from `publish` as "nobody was listening"
+//! rather than as a delivery failure.
+//!
+//! # Nothing leaves this process
+//!
+//! Two instances behind a load balancer do not see each other's events,
+//! and nothing is persisted. Put Redis or NATS underneath if you run more
+//! than one.
 
 use crate::{Event, Result, RealtimeError};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
-/// A pub/sub channel
+/// One named channel, and its subscribers.
+///
+/// Created on first use by [`PubSub::channel`], [`PubSub::subscribe`] or
+/// [`PubSub::publish`], at the manager's default capacity of 100 events.
 pub struct Channel {
     name: String,
     sender: broadcast::Sender<Event>,
@@ -26,7 +64,9 @@ impl Channel {
         &self.name
     }
 
-    /// Publish an event to the channel
+    /// Send an event, returning how many subscribers it reached.
+    ///
+    /// `Err` means there were none. See the module docs.
     pub fn publish(&self, event: Event) -> Result<usize> {
         self.sender
             .send(event)
@@ -46,13 +86,23 @@ impl Channel {
     }
 }
 
-/// A channel subscriber
+/// One subscriber's end of a [`Channel`].
 pub struct Subscriber {
     receiver: broadcast::Receiver<Event>,
 }
 
 impl Subscriber {
-    /// Receive the next event
+    /// The next event.
+    ///
+    /// Note that a gap is reported here as an error, unlike the WebSocket
+    /// [`Subscription`](crate::Subscription), which makes it a variant of
+    /// the ordinary result:
+    ///
+    /// - [`RealtimeError::Lagged(n)`](crate::RealtimeError::Lagged): the
+    ///   buffer overwrote `n` events. Recoverable; the next call returns
+    ///   the oldest event still held.
+    /// - [`RealtimeError::Disconnected`](crate::RealtimeError::Disconnected):
+    ///   every [`Channel`] feeding this subscriber is gone. The end.
     pub async fn recv(&mut self) -> Result<Event> {
         match self.receiver.recv().await {
             Ok(event) => Ok(event),
@@ -62,7 +112,22 @@ impl Subscriber {
     }
 }
 
-/// Pub/Sub manager
+/// Every channel, created on demand.
+///
+/// ```rust
+/// use toxi_realtime::PubSub;
+///
+/// # #[tokio::main]
+/// # async fn main() {
+/// // 100 events per channel unless told otherwise.
+/// let pubsub = PubSub::new().with_capacity(1024);
+///
+/// let _sub = pubsub.subscribe("news").await;
+/// assert_eq!(pubsub.subscriber_count("news").await, Some(1));
+/// assert_eq!(pubsub.subscriber_count("absent").await, None);
+/// assert_eq!(pubsub.channels().await, vec!["news".to_string()]);
+/// # }
+/// ```
 pub struct PubSub {
     channels: Arc<RwLock<HashMap<String, Arc<Channel>>>>,
     default_capacity: usize,
@@ -77,7 +142,9 @@ impl PubSub {
         }
     }
 
-    /// Set default channel capacity
+    /// The event buffer every channel created after this call will get.
+    ///
+    /// Channels that already exist keep the size they were made with.
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.default_capacity = capacity;
         self
@@ -120,7 +187,10 @@ impl PubSub {
         channel.subscribe()
     }
 
-    /// Remove a channel
+    /// Forget a channel.
+    ///
+    /// Its subscribers are disconnected once the last `Arc<Channel>` goes,
+    /// which may be after this returns if something else still holds one.
     pub async fn remove_channel(&self, name: &str) {
         let mut channels = self.channels.write().await;
         channels.remove(name);

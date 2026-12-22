@@ -1,3 +1,10 @@
+//! WebSocket connections, the fan-out to them, and rooms.
+//!
+//! A [`WebSocketConnection`] is the sending half and a [`Subscription`] is
+//! the receiving half; [`WebSocketConnection::new`] hands you both. The
+//! socket itself is not here: see [`Message::to_ws_message`] for the
+//! crossing into `tokio_tungstenite`.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -144,18 +151,37 @@ pub enum Received {
 /// [`Subscription::recv`] says so with [`Received::Lagged`] before handing
 /// over the next one it still has.
 ///
-/// ```rust,ignore
-/// while let Ok(item) = subscription.recv().await {
-///     match item {
-///         Received::Message(msg) => socket.send(msg.to_ws_message()?).await?,
-///         // The client is too slow for the stream. Resynchronise rather
-///         // than carry on as if nothing happened.
-///         Received::Lagged { count } => {
-///             log::warn!("{count} messages dropped, resending the snapshot");
-///             socket.send(snapshot()).await?;
+/// ```rust
+/// use toxi_realtime::{Message, Received, Subscription};
+///
+/// async fn pump(mut sub: Subscription, snapshot: impl Fn() -> Message) -> u64 {
+///     let mut sent = 0;
+///     while let Ok(item) = sub.recv().await {
+///         match item {
+///             Received::Message(_msg) => sent += 1,
+///             // The client is too slow for the stream. Resynchronise
+///             // rather than carry on as if nothing happened.
+///             Received::Lagged { count } => {
+///                 eprintln!("{count} dropped, resending the snapshot");
+///                 let _ = snapshot();
+///             }
 ///         }
 ///     }
+///     sent
 /// }
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # use toxi_realtime::WebSocketConnection;
+/// let (conn, sub) = WebSocketConnection::with_capacity(None, 16);
+/// conn.send(Message::text("one"))?;
+/// conn.send(Message::text("two"))?;
+/// drop(conn);
+///
+/// // recv ends with WebSocketError::Closed once every sender is gone.
+/// assert_eq!(pump(sub, || Message::text("{}")).await, 2);
+/// # Ok(())
+/// # }
 /// ```
 pub struct Subscription {
     rx: broadcast::Receiver<Message>,
@@ -207,7 +233,30 @@ impl From<broadcast::Receiver<Message>> for Subscription {
     }
 }
 
-/// WebSocket connection
+/// The sending half of one connection.
+///
+/// ```rust
+/// use toxi_realtime::{Message, Received, WebSocketConnection};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let (conn, mut sub) = WebSocketConnection::new(Some("u1".into()));
+/// assert_eq!(conn.user_id.as_deref(), Some("u1"));
+///
+/// conn.send(Message::text("hello"))?;
+/// match sub.recv().await? {
+///     Received::Message(m) => assert_eq!(m.as_text(), Some("hello")),
+///     Received::Lagged { count } => panic!("dropped {count}"),
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// [`send`](Self::send) returning `Err` means nobody is listening, not
+/// that a buffer filled up: the buffer never blocks and never refuses a
+/// message. Once every [`Subscription`] has been dropped, `send` is
+/// [`WebSocketError::SendError`], which is how you notice a connection
+/// whose write loop has exited.
 pub struct WebSocketConnection {
     /// Unique connection ID.
     pub id: String,
@@ -268,7 +317,31 @@ impl WebSocketConnection {
     }
 }
 
-/// WebSocket manager for handling multiple connections
+/// The registry of live connections, plus the rooms they are in.
+///
+/// ```rust
+/// use toxi_realtime::{Message, WebSocketManager};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let manager = WebSocketManager::new();
+/// let (conn, _sub) = manager.connect(Some("alice".into())).await;
+/// assert_eq!(manager.connection_count().await, 1);
+///
+/// manager.broadcast(Message::text("everyone")).await?;
+/// manager.send_to_user("alice", Message::text("just you")).await?;
+///
+/// // Takes it out of every room it was in, too.
+/// manager.remove_connection(&conn.id).await;
+/// assert_eq!(manager.connection_count().await, 0);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// [`broadcast`](Self::broadcast) and [`send_to_user`](Self::send_to_user)
+/// snapshot the connection handles under the read lock and release it
+/// before sending, so a slow delivery never holds the registry while other
+/// tasks are connecting or disconnecting.
 pub struct WebSocketManager {
     connections: Arc<RwLock<HashMap<String, Arc<WebSocketConnection>>>>,
     room_manager: Arc<RoomManager>,
@@ -379,27 +452,42 @@ impl Default for WebSocketManager {
     }
 }
 
-/// WebSocket errors
+/// What can go wrong on the WebSocket side of the crate.
 #[derive(Debug, thiserror::Error)]
 pub enum WebSocketError {
+    /// Nobody is subscribed to this connection any more.
+    ///
+    /// Not a full buffer: the buffer never refuses a message. This is a
+    /// connection whose write loop has exited.
     #[error("Failed to send message")]
     SendError,
 
+    /// A broadcast reached some connections and not others.
+    ///
+    /// Every connection was tried first. `failed` is how many had no live
+    /// subscription, and each of those wants removing.
     #[error("Failed to send message to {failed} connection(s)")]
     PartialSend { failed: usize },
-    
+
+    /// A `tungstenite` frame this crate has no variant for.
     #[error("Invalid message format")]
     InvalidMessage,
-    
+
+    /// A JSON payload would not serialise.
     #[error("JSON serialization error: {0}")]
     JsonError(#[from] serde_json::Error),
-    
+
+    /// No room under that name. Rooms are deleted when the last member
+    /// leaves, so a room that existed a moment ago may not now.
     #[error("Room not found")]
     RoomNotFound,
 
+    /// That user has no connection registered with this manager.
     #[error("No active connection found for user `{0}`")]
     UserNotConnected(String),
 
+    /// Every [`WebSocketConnection`] feeding this [`Subscription`] is
+    /// gone. The end of the stream, and the signal to exit a write loop.
     #[error("Connection closed")]
     Closed,
 }
@@ -408,109 +496,4 @@ pub enum WebSocketError {
 pub type Result<T> = std::result::Result<T, WebSocketError>;
 
 #[cfg(test)]
-mod tests {
-    use super::{Message, WebSocketConnection, WebSocketManager, WebSocketError};
-
-    #[test]
-    fn message_roundtrip_json() {
-        let message = Message::json(serde_json::json!({"k": "v"}));
-        let ws = message.to_ws_message().expect("to ws");
-        let parsed = Message::from_ws_message(ws).expect("from ws");
-        match parsed {
-            Message::Json { data } => assert_eq!(data["k"], "v"),
-            other => panic!("expected json message, got: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn send_to_unknown_user_returns_error() {
-        let manager = WebSocketManager::new();
-        let err = manager
-            .send_to_user("missing-user", Message::text("hello"))
-            .await
-            .expect_err("expected user missing error");
-        match err {
-            WebSocketError::UserNotConnected(user) => assert_eq!(user, "missing-user"),
-            other => panic!("unexpected error: {other}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn connection_count_tracks_lifecycle() {
-        let manager = WebSocketManager::new();
-        let (conn, _rx) = WebSocketConnection::new(Some("u1".to_string()));
-        let conn = std::sync::Arc::new(conn);
-        let id = conn.id.clone();
-
-        manager.add_connection(conn).await;
-        assert_eq!(manager.connection_count().await, 1);
-
-        manager.remove_connection(&id).await;
-        assert_eq!(manager.connection_count().await, 0);
-    }
-}
-
-#[cfg(test)]
-mod backpressure_tests {
-    use super::*;
-
-    /// A reader that falls behind must be told, not quietly skipped past.
-    /// Silent loss is the worst failure a realtime channel has available.
-    #[tokio::test]
-    async fn a_slow_reader_is_told_what_it_missed() {
-        let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
-
-        for i in 0..20 {
-            conn.send(Message::text(format!("m{i}"))).unwrap();
-        }
-
-        let first = sub.recv().await.expect("still connected");
-        match first {
-            Received::Lagged { count } => assert_eq!(count, 16),
-            Received::Message(m) => panic!("lag went unreported, got {m:?}"),
-        }
-        assert_eq!(sub.missed(), 16);
-
-        // Delivery carries on with what is still held.
-        match sub.recv().await.unwrap() {
-            Received::Message(m) => assert_eq!(m.as_text(), Some("m16")),
-            other => panic!("expected a message, got {other:?}"),
-        }
-    }
-
-    /// The buffer is the caller's to size. The old fixed 100 is still the
-    /// default, and a bigger one really does hold more.
-    #[tokio::test]
-    async fn the_buffer_size_is_the_callers_choice() {
-        assert_eq!(DEFAULT_CHANNEL_CAPACITY, 100);
-
-        let (conn, mut sub) = WebSocketConnection::with_capacity(None, 512);
-        for i in 0..400 {
-            conn.send(Message::text(format!("m{i}"))).unwrap();
-        }
-        for i in 0..400 {
-            match sub.recv().await.unwrap() {
-                Received::Message(m) => assert_eq!(m.as_text(), Some(format!("m{i}").as_str())),
-                Received::Lagged { count } => {
-                    panic!("a 512-slot buffer dropped {count} of 400 messages")
-                }
-            }
-        }
-        assert_eq!(sub.missed(), 0);
-    }
-
-    #[tokio::test]
-    async fn the_manager_hands_out_its_own_capacity() {
-        let manager = WebSocketManager::with_capacity(8);
-        assert_eq!(manager.capacity(), 8);
-        let (_conn, _sub) = manager.connect(Some("u1".into())).await;
-        assert_eq!(manager.connection_count().await, 1);
-    }
-
-    #[tokio::test]
-    async fn a_closed_connection_ends_the_subscription() {
-        let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
-        drop(conn);
-        assert!(matches!(sub.recv().await, Err(WebSocketError::Closed)));
-    }
-}
+mod tests;

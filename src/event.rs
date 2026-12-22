@@ -1,4 +1,21 @@
-//! Event types for realtime messaging
+//! What travels over a [`PubSub`](crate::PubSub) channel.
+//!
+//! ```rust
+//! use serde_json::json;
+//! use toxi_realtime::{Event, EventType};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let event = Event::message("news", json!({"body": "hi"}));
+//! assert_eq!(event.event_type, EventType::Message);
+//! assert_eq!(event.channel, "news");
+//! assert!(!event.id.is_empty(), "a uuid, generated per event");
+//! assert!(event.timestamp > 0, "unix seconds");
+//!
+//! let wire = event.to_json()?;
+//! assert!(wire.contains("\"type\":\"Message\""));
+//! # Ok(())
+//! # }
+//! ```
 
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};

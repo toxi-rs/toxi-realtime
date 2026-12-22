@@ -1,3 +1,14 @@
+//! Named groups of connection ids.
+//!
+//! A [`Room`] holds ids, not connections, which is why
+//! [`RoomManager::broadcast_to_room`] takes the
+//! [`WebSocketManager`](super::WebSocketManager): it reads the ids from
+//! the room and looks each one up in the registry.
+//!
+//! A room is deleted when its last member leaves, so `list_rooms` shows
+//! only rooms with somebody in them and a long-running server does not
+//! accumulate empty ones.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -40,7 +51,27 @@ impl Room {
     }
 }
 
-/// Room manager for handling multiple rooms
+/// Every room, and who is in it.
+///
+/// ```rust
+/// use toxi_realtime::{Message, WebSocketManager};
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let manager = WebSocketManager::new();
+/// let rooms = manager.room_manager();
+///
+/// let (alice, _a) = manager.connect(Some("alice".into())).await;
+/// rooms.join_room("lobby", alice.id.clone()).await?;
+/// assert_eq!(rooms.room_member_count("lobby").await, 1);
+///
+/// rooms.broadcast_to_room("lobby", Message::text("hi"), &manager).await?;
+///
+/// rooms.leave_room("lobby", &alice.id).await?;
+/// assert!(rooms.list_rooms().await.is_empty(), "an empty room is deleted");
+/// # Ok(())
+/// # }
+/// ```
 pub struct RoomManager {
     rooms: Arc<RwLock<HashMap<String, Room>>>,
 }
@@ -105,7 +136,12 @@ impl RoomManager {
         });
     }
 
-    /// Send a message to all members of a room.
+    /// Send a message to every member of a room.
+    ///
+    /// Best effort: an id in the room with no connection behind it is
+    /// skipped, and nothing is reported about connections that could not
+    /// be reached. [`WebSocketManager::broadcast`](super::WebSocketManager::broadcast)
+    /// does report those.
     ///
     /// Member IDs and connection handles are snapshotted under short-lived
     /// read locks before any delivery. The previous implementation held the
