@@ -14,10 +14,14 @@ which remains the full documentation hub.
 
 ### Fixed
 
+- `Channel::publish`, and `PubSub::publish` and `publish_message` over it, returned `Err(RealtimeError::SendError)` when the channel had no subscribers. That reads as a delivery failure and it is not one: a broadcast channel delivers to the receivers that exist when the event is sent, so nobody listening means the event is dropped, which is the designed behaviour. It returns `Ok(0)` now, and the count is what tells a caller nobody was there.
+
 - A client that stopped reading lost messages with nothing to say so. Measured against a socket that read nothing: 400 posted, 268 arrived, ids 140 to 271 gone and one lag notice for the lot. The buffer was a hardcoded `broadcast::channel(100)` with no way to change it, and the gap reached the application as a `RecvError` it was free to ignore. The buffer is configurable now and the gap is a variant of the ordinary result rather than an error, so it cannot be skipped past without a decision. The same run with a 1024 slot buffer: 400 posted, 400 arrived, 0 missing.
 
 ### Changed
 
+- **Breaking:** `RealtimeError::SendError` is gone. It was only ever produced by `publish` on a channel with no subscribers, which is no longer an error, so nothing could return it. A `match` over `RealtimeError` loses an arm.
+- `tokio-stream`, `futures` and `async-trait` are gone from the manifest. Nothing in the crate referred to any of them, so all three were compiled into every build that depends on toxi-realtime for nothing.
 - **Breaking:** `WebSocketConnection::new` returns `(Self, Subscription)` where it returned `(Self, broadcast::Receiver<Message>)`. `Subscription::into_inner()` gives the receiver back for code that wants it unchanged. See BREAKING-4.0.0.md.
 
 ### Changed

@@ -400,22 +400,25 @@ assert_eq!(event.data["body"], "hi");
 **Subscribe before you publish.** A broadcast channel delivers to the
 receivers that exist when the message is sent, so an event published to a
 channel nobody is listening to is not queued for a subscriber that arrives
-later. It is reported as `RealtimeError::SendError`, naming the channel:
+later. `publish` answers `Ok(0)` and the event is gone:
 
 ```rust
 use serde_json::json;
-use toxi_realtime::{Event, PubSub, RealtimeError};
+use toxi_realtime::{Event, PubSub};
 
 # #[tokio::main]
 # async fn main() {
 let pubsub = PubSub::new();
-let err = pubsub.publish("quiet", Event::message("quiet", json!({}))).await.unwrap_err();
-assert!(matches!(err, RealtimeError::SendError(_)));
+let delivered = pubsub
+    .publish("quiet", Event::message("quiet", json!({})))
+    .await
+    .expect("nobody listening is not a failure to deliver");
+assert_eq!(delivered, 0);
 # }
 ```
 
-So treat an error from `publish` as "nobody was listening" rather than as a
-delivery failure, and decide per channel whether that is worth logging.
+So read the count, not the `Result`, when a channel with no listeners is
+worth knowing about, and decide per channel whether that is worth logging.
 
 Channels buffer 100 events by default, and `PubSub::with_capacity` changes
 it for channels created after the call. A channel is created on first use

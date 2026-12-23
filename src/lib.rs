@@ -111,14 +111,6 @@ pub enum RealtimeError {
     #[error("Subscriber lagged behind and missed {0} message(s)")]
     Lagged(u64),
 
-    /// Nobody was subscribed to the channel, so the event went nowhere.
-    ///
-    /// A broadcast channel delivers to the receivers that exist when the
-    /// event is sent, so this is "nobody was listening" rather than a
-    /// delivery failure. Subscribe before you publish.
-    #[error("Failed to send event: {0}")]
-    SendError(String),
-
     /// An event payload would not serialise.
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),

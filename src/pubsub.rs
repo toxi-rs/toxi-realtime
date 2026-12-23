@@ -24,10 +24,9 @@
 //!
 //! A broadcast channel delivers to the receivers that exist when the event
 //! is sent. An event published to a channel nobody is listening to is not
-//! queued for a subscriber that arrives later: it is
-//! [`RealtimeError::SendError`](crate::RealtimeError::SendError), naming
-//! the channel. Read an error from `publish` as "nobody was listening"
-//! rather than as a delivery failure.
+//! queued for a subscriber that arrives later: `publish` returns `Ok(0)`
+//! and the event is gone. Check the count if a channel with no listeners
+//! is worth knowing about.
 //!
 //! # Nothing leaves this process
 //!
@@ -35,7 +34,7 @@
 //! and nothing is persisted. Put Redis or NATS underneath if you run more
 //! than one.
 
-use crate::{Event, Result, RealtimeError};
+use crate::{Event, RealtimeError, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -66,11 +65,10 @@ impl Channel {
 
     /// Send an event, returning how many subscribers it reached.
     ///
-    /// `Err` means there were none. See the module docs.
+    /// `Ok(0)` when nobody is subscribed: the event is dropped, which is
+    /// what a broadcast channel does, and is not a delivery failure.
     pub fn publish(&self, event: Event) -> Result<usize> {
-        self.sender
-            .send(event)
-            .map_err(|_| RealtimeError::SendError(format!("No subscribers on channel `{}`", self.name)))
+        Ok(self.sender.send(event).unwrap_or(0))
     }
 
     /// Subscribe to the channel
@@ -219,6 +217,32 @@ impl Default for PubSub {
 mod tests {
     use super::*;
     use crate::EventType;
+
+    #[tokio::test]
+    async fn publishing_to_an_empty_channel_delivers_to_nobody() {
+        let pubsub = PubSub::new();
+        let delivered = pubsub
+            .publish("quiet", Event::message("quiet", serde_json::json!({})))
+            .await
+            .expect("nobody listening is not a failure to deliver");
+        assert_eq!(delivered, 0);
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_loses_its_last_subscriber_keeps_taking_events() {
+        let pubsub = PubSub::new();
+        {
+            let _sub = pubsub.subscribe("news").await;
+        }
+        assert_eq!(pubsub.subscriber_count("news").await, Some(0));
+        assert_eq!(
+            pubsub
+                .publish_message("news", serde_json::json!({}))
+                .await
+                .expect("the channel is still there"),
+            0
+        );
+    }
 
     #[tokio::test]
     async fn test_pubsub() {
