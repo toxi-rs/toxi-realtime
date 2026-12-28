@@ -46,7 +46,7 @@ manager.remove_connection(&conn.id).await;
 
 Upgrading the HTTP request is done by `toxi-core`'s `WebSocketUpgrade`
 extractor. The read and write loop over the socket is yours; see
-[Driving a socket](docs/driving-a-socket.md) for a complete one.
+[Driving a socket](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/driving-a-socket.md) for a complete one.
 
 Everything here lives in one process. If you run several instances behind
 a load balancer, put Redis or NATS between them.
@@ -135,7 +135,7 @@ let manager = WebSocketManager::with_capacity(1024);
 assert_eq!(manager.capacity(), 1024);
 ```
 
-See [Backpressure](docs/backpressure.md) for details.
+See [Backpressure](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/backpressure.md) for details.
 
 ### Pub/sub
 
@@ -170,14 +170,14 @@ assert_eq!(event.to_sse_string(), "id: 42\nevent: greeting\ndata: Hello\n\n");
 ```
 
 `SseEvent` only formats events. Writing them to a response is up to your
-handler. See [Server-sent events](docs/sse.md).
+handler. See [Server-sent events](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/sse.md).
 
 ## Docs
 
-- [Driving a socket](docs/driving-a-socket.md)
-- [Backpressure](docs/backpressure.md)
-- [Server-sent events](docs/sse.md)
+- [Driving a socket](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/driving-a-socket.md)
+- [Backpressure](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/backpressure.md)
+- [Server-sent events](https://github.com/toxi-rs/toxi-realtime/blob/main/docs/sse.md)
 
 [Docs](https://rust-toxi.dev/docs/toxi-realtime) ·
 [Repo](https://github.com/toxi-rs/toxi-realtime) ·
-[Changelog](CHANGELOG.md)
+[Changelog](https://github.com/toxi-rs/toxi-realtime/blob/main/CHANGELOG.md)
