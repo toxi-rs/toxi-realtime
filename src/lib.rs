@@ -87,6 +87,16 @@ pub enum RealtimeError {
     #[error("Subscriber lagged behind and missed {0} message(s)")]
     Lagged(u64),
 
+    /// The event names a different channel from the one it was published
+    /// to. Nothing is sent. Build the event with the channel's name.
+    #[error("Event for channel `{event}` published to channel `{channel}`")]
+    ChannelMismatch {
+        /// The event's own `channel`.
+        event: String,
+        /// The channel it was published to.
+        channel: String,
+    },
+
     /// An event payload would not serialise.
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),

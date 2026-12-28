@@ -166,6 +166,12 @@ assert_eq!(event.data["body"], "hi");
 Subscribe before you publish: an event sent to a channel with no
 subscribers is not kept, and `publish` returns `Ok(0)`.
 
+The event's `channel` must match the channel you publish to.
+`publish("news", Event::message("sports", ..))` fails with
+`RealtimeError::ChannelMismatch`, sends nothing and creates no channel.
+`Channel::publish` checks the same way. `publish_message(channel, data)`
+builds a matching event for you.
+
 ### Server-sent events
 
 ```rust

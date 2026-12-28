@@ -67,7 +67,10 @@ impl Channel {
     ///
     /// `Ok(0)` when nobody is subscribed: the event is dropped, which is
     /// what a broadcast channel does, and is not a delivery failure.
+    /// [`RealtimeError::ChannelMismatch`] when `event.channel` is not this
+    /// channel's name; nothing is sent.
     pub fn publish(&self, event: Event) -> Result<usize> {
+        check_channel(&self.name, &event)?;
         Ok(self.sender.send(event).unwrap_or(0))
     }
 
@@ -163,8 +166,15 @@ impl PubSub {
             .clone()
     }
 
-    /// Publish an event to a channel
+    /// Publish an event to a channel, returning how many subscribers it
+    /// reached.
+    ///
+    /// `event.channel` must be `channel_name`, or the call fails with
+    /// [`RealtimeError::ChannelMismatch`], sends nothing and creates no
+    /// channel. [`publish_message`](Self::publish_message) builds a
+    /// matching event for you.
     pub async fn publish(&self, channel_name: &str, event: Event) -> Result<usize> {
+        check_channel(channel_name, &event)?;
         let channel = self.channel(channel_name).await;
         channel.publish(event)
     }
@@ -205,6 +215,16 @@ impl PubSub {
         let channels = self.channels.read().await;
         channels.get(channel_name).map(|channel| channel.subscriber_count())
     }
+}
+
+fn check_channel(channel: &str, event: &Event) -> Result<()> {
+    if event.channel == channel {
+        return Ok(());
+    }
+    Err(RealtimeError::ChannelMismatch {
+        event: event.channel.clone(),
+        channel: channel.to_string(),
+    })
 }
 
 impl Default for PubSub {
@@ -283,6 +303,29 @@ mod tests {
         
         assert!(r1.is_ok());
         assert!(r2.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_event_for_another_channel_is_refused() {
+        let pubsub = PubSub::new();
+        let mut sub = pubsub.subscribe("news").await;
+        let err = pubsub
+            .publish("news", Event::message("sports", serde_json::json!({})))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RealtimeError::ChannelMismatch { ref event, ref channel }
+                if event == "sports" && channel == "news"),
+            "{err}"
+        );
+        // nothing reached the subscriber, and no "sports" channel appeared
+        assert!(sub.receiver.try_recv().is_err());
+        assert_eq!(pubsub.channels().await, vec!["news".to_string()]);
+
+        // the channel itself checks too
+        let channel = pubsub.channel("news").await;
+        assert!(channel.publish(Event::message("sports", serde_json::json!({}))).is_err());
+        assert_eq!(channel.publish(Event::message("news", serde_json::json!({}))).unwrap(), 1);
     }
 
     #[tokio::test]
