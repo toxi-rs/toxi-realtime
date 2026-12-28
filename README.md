@@ -1,297 +1,59 @@
 # toxi-realtime
 
-The pieces Toxi uses to push to a browser: WebSocket connections with
-rooms, an in-process pub/sub, and server-sent event formatting.
+Push messages to browsers from a Toxi app: WebSocket connections with rooms
+and per-user sends, an in-process pub/sub, and server-sent event formatting.
+
+## Install
 
 ```toml
 [dependencies]
 toxi-realtime = "4"
 ```
 
-Through the facade it is the `realtime` feature, which left `default` in
-4.0.0:
+Or through the facade:
 
 ```toml
 toxi = { version = "4", features = ["realtime"] }
 ```
 
-## Contents
+This crate has no feature flags.
 
-- [What this crate is and is not](#what-this-crate-is-and-is-not)
-- [A connection and its subscription](#a-connection-and-its-subscription)
-- [Messages](#messages)
-- [Backpressure, and the client that stops reading](#backpressure-and-the-client-that-stops-reading)
-- [Sizing the buffer](#sizing-the-buffer)
-- [Driving a real socket](#driving-a-real-socket), in full in
-  [docs/driving-a-socket.md](docs/driving-a-socket.md)
-- [The manager: broadcast and per-user sends](#the-manager-broadcast-and-per-user-sends)
-- [Rooms](#rooms)
-- [Pub/sub](#pubsub)
-- [Server-sent events](#server-sent-events)
+## Quick start
 
-The server-sent event format in full is in [docs/sse.md](docs/sse.md).
-
-## What this crate is and is not
-
-It is the fan-out and the bookkeeping: who is connected, who is in which
-room, what message to send them, and what to do when one of them stops
-reading.
-
-It is not the socket. Upgrading an HTTP request to a WebSocket is
-`toxi-core`'s `WebSocketUpgrade` extractor, and the read and write loop
-over the resulting stream is yours to write. This crate gives you
-`Message::to_ws_message` and `Message::from_ws_message` to cross between
-its types and `tokio_tungstenite`'s, and leaves the loop alone.
-
-It is also entirely in process. `PubSub` is a set of tokio broadcast
-channels, `WebSocketManager` is a `HashMap` behind an `RwLock`, and nothing
-crosses a process or machine boundary. Two instances behind a load
-balancer do not see each other's messages. Put Redis or NATS underneath if
-you run more than one.
-
-## A connection and its subscription
-
-`WebSocketConnection::new` returns a pair, and both halves matter:
+A manager tracks who is connected. Each connection comes with a
+`Subscription`, which is what your socket write loop reads from.
 
 ```rust
-use toxi_realtime::{Message, Received, WebSocketConnection};
+use toxi_realtime::{Message, Received, WebSocketManager};
 
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let (conn, mut subscription) = WebSocketConnection::new(Some("u1".into()));
+let manager = WebSocketManager::new();
 
-conn.send(Message::text("hello"))?;
+let (conn, mut sub) = manager.connect(Some("alice".into())).await;
 
-match subscription.recv().await? {
-    Received::Message(msg) => assert_eq!(msg.as_text(), Some("hello")),
-    Received::Lagged { count } => panic!("dropped {count}"),
-}
-# Ok(())
-# }
-```
-
-The `WebSocketConnection` is the sending half. It carries an `id`, a uuid
-generated for it, and the `user_id` you passed, and `send` puts a message
-on its way to everyone subscribed to it.
-
-The `Subscription` is the receiving half, and it is what your socket write
-loop reads. One is handed to you with the connection; `conn.subscribe()`
-makes more, each of which sees everything sent from the moment it was
-created.
-
-Underneath it is a `tokio::sync::broadcast` channel, and
-`Subscription::into_inner` gives you the raw `broadcast::Receiver<Message>`
-if you would rather drive it yourself:
-
-```rust
-use tokio::sync::broadcast;
-use toxi_realtime::{Message, WebSocketConnection};
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let (conn, subscription) = WebSocketConnection::new(None);
-let mut rx: broadcast::Receiver<Message> = subscription.into_inner();
-
-conn.send(Message::text("hi"))?;
-assert_eq!(rx.recv().await?.as_text(), Some("hi"));
-# Ok(())
-# }
-```
-
-A `broadcast::Receiver` converts back with `Subscription::from`, so you can
-drop down to the raw channel for one piece of code and come back up.
-
-What you give up by going to `into_inner` is the lag handling described
-below: a raw receiver reports a gap as `RecvError::Lagged`, which is an
-error you can ignore with `?` or `let _ =`. That is the whole reason
-`Subscription` exists.
-
-**`send` returning `Err` means nobody is listening**, not that a buffer
-filled up. The buffer never blocks the sender and never refuses a message.
-If every `Subscription` for a connection has been dropped, `send` is
-`WebSocketError::SendError`, which is how you notice a connection whose
-write loop has exited.
-
-## Messages
-
-Six variants, and the three that carry data carry it behind an `Arc`, so
-fanning one message out to ten thousand connections clones ten thousand
-pointers rather than ten thousand copies of the payload:
-
-```rust
-use serde_json::json;
-use toxi_realtime::Message;
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let text = Message::text("hello");
-let data = Message::json(json!({"content": "hello"}));
-
-// as_text reads through both: a Text, a Json string, or a Json object
-// with a string `content` field.
-assert_eq!(text.as_text(), Some("hello"));
-assert_eq!(data.as_text(), Some("hello"));
-
-// Ping, Pong and Close carry nothing.
-assert_eq!(Message::Ping.as_text(), None);
-
-// And they cross to tungstenite and back.
-let ws = text.to_ws_message()?;
-let back = Message::from_ws_message(ws)?;
-assert_eq!(back.as_text(), Some("hello"));
-# Ok(())
-# }
-```
-
-One thing to know about the round trip: `from_ws_message` tries JSON
-first, so a text frame whose body parses as JSON comes back as
-`Message::Json`, not `Message::Text`. The example above survives it
-because `as_text` reads through both, but a `match` on the variant will
-not. Match on what you need, or go through `as_text`.
-
-`to_ws_message` is where the payload is finally copied, once per
-connection, because that is what writing to a socket is. The sharing is in
-the fan-out before it.
-
-## Backpressure, and the client that stops reading
-
-A connection buffers a bounded number of messages. When a client stops
-reading, its buffer fills, and the oldest messages are overwritten by the
-newest.
-
-The sender is never slowed down and never blocked. That is the deliberate
-trade: one client on a bad mobile connection must not be able to stall the
-server, so the cost of falling behind is paid by the client that fell
-behind, in dropped messages.
-
-**And it is told.** `Subscription::recv` returns `Received`, which is
-either a message or a notice of how many were dropped:
-
-```rust
-use toxi_realtime::{Message, Received, WebSocketConnection};
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
-
-// Twenty messages into a four slot buffer, with nobody reading.
-for i in 0..20 {
-    conn.send(Message::text(format!("m{i}")))?;
-}
+manager.broadcast(Message::text("hello everyone")).await?;
 
 match sub.recv().await? {
-    Received::Lagged { count } => assert_eq!(count, 16),
-    Received::Message(m) => panic!("the gap went unreported: {m:?}"),
+    Received::Message(msg) => assert_eq!(msg.as_text(), Some("hello everyone")),
+    Received::Lagged { count } => println!("missed {count} messages"),
 }
-assert_eq!(sub.missed(), 16);
 
-// Delivery carries on with the oldest message still held.
-match sub.recv().await? {
-    Received::Message(m) => assert_eq!(m.as_text(), Some("m16")),
-    other => panic!("expected a message, got {other:?}"),
-}
+manager.remove_connection(&conn.id).await;
 # Ok(())
 # }
 ```
 
-The notice comes before the next message, once per gap, and
-`Subscription::missed()` is the running total for that subscription.
+Upgrading the HTTP request is done by `toxi-core`'s `WebSocketUpgrade`
+extractor. The read and write loop over the socket is yours; see
+[Driving a socket](docs/driving-a-socket.md) for a complete one.
 
-**Lag is a variant of the ordinary result, not an error, and that is the
-point.** The connection is fine and messages are still arriving, so it is
-not a failure. But dropping messages silently is the one thing a realtime
-channel must never do, so it cannot be an `Ok` you ignore either. Making it
-a variant means the compiler asks you what to do about it.
+Everything here lives in one process. If you run several instances behind
+a load balancer, put Redis or NATS between them.
 
-What to do about it is almost always to resynchronise, because a client
-that has missed sixteen updates cannot reconstruct the state from the
-seventeenth:
+## Common tasks
 
-```rust
-# use toxi_realtime::{Message, Received, Subscription};
-# fn snapshot() -> Message { Message::text("{}") }
-async fn pump(mut sub: Subscription) {
-    while let Ok(item) = sub.recv().await {
-        match item {
-            Received::Message(_msg) => {
-                // write it to the socket
-            }
-            Received::Lagged { count } => {
-                // The client is too slow for the stream. Send the state
-                // again rather than carrying on as if nothing happened.
-                eprintln!("{count} dropped, resending the snapshot");
-                let _ = snapshot();
-            }
-        }
-    }
-    // recv errors only once the connection is gone.
-}
-# fn main() {}
-```
-
-If losing messages really is acceptable, for a feed of positions where only
-the latest matters, `Subscription::next_message` skips the gaps for you and
-still counts them on `missed()`. Reach for it knowingly.
-
-`recv` returns `Err(WebSocketError::Closed)` when every
-`WebSocketConnection` for this subscription has been dropped. That is the
-end of the stream, and the signal to exit your write loop.
-
-## Sizing the buffer
-
-`DEFAULT_CHANNEL_CAPACITY` is 100 messages per connection.
-`with_capacity` takes your own number, on a single connection or on a
-manager that will hand it to every connection it opens:
-
-```rust
-use toxi_realtime::{WebSocketConnection, WebSocketManager, DEFAULT_CHANNEL_CAPACITY};
-
-# #[tokio::main]
-# async fn main() {
-assert_eq!(DEFAULT_CHANNEL_CAPACITY, 100);
-
-let (_conn, _sub) = WebSocketConnection::with_capacity(Some("u1".into()), 1024);
-
-let manager = WebSocketManager::with_capacity(1024);
-assert_eq!(manager.capacity(), 1024);
-let (_conn, _sub) = manager.connect(Some("u2".into())).await;
-# }
-```
-
-**Size it from the worst burst you produce, not from the steady rate.** The
-buffer only has to cover the gap between a burst arriving and a client
-draining it, so a feed that trickles ten messages a second but occasionally
-emits a thousand at once needs a buffer for the thousand.
-
-Per the changelog, against a socket that read nothing: with the buffer at
-100, 400 messages posted and 268 arrived, with ids 140 to 271 gone. With a
-1024 slot buffer, 400 posted and 400 arrived.
-
-Every slot costs one message's memory per connection, so a large number
-across many connections is a real figure: 1024 slots over 10,000
-connections is ten million message slots. Since the payloads are behind an
-`Arc`, a slot holding a broadcast message costs a pointer rather than the
-payload, but it is not free.
-
-A capacity of zero is raised to one, which is the minimum the channel
-underneath allows.
-
-## Driving a real socket
-
-Split the loop in two, so a slow write cannot block reads. The read half
-takes frames off the socket and feeds `Message::from_ws_message` into your
-application; the write half takes messages off the `Subscription` and
-writes `Message::to_ws_message` out, handling `Received::Lagged` as above.
-
-Register the connection with a `WebSocketManager` before you start, and
-remove it when the loop exits, so `broadcast` and `send_to_user` only ever
-reach sockets that are being read.
-
-[docs/driving-a-socket.md](docs/driving-a-socket.md) has the write half in
-full, including what to do with each arm.
-
-## The manager: broadcast and per-user sends
-
-`WebSocketManager` is a registry of live connections plus a `RoomManager`:
+### Send to one user
 
 ```rust
 use toxi_realtime::{Message, WebSocketError, WebSocketManager};
@@ -299,38 +61,17 @@ use toxi_realtime::{Message, WebSocketError, WebSocketManager};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let manager = WebSocketManager::new();
+let (_conn, _sub) = manager.connect(Some("alice".into())).await;
 
-// connect opens a connection at the manager's capacity and registers it.
-let (conn, _sub) = manager.connect(Some("alice".into())).await;
-assert_eq!(manager.connection_count().await, 1);
-
-manager.broadcast(Message::text("everyone")).await?;
 manager.send_to_user("alice", Message::text("just you")).await?;
 
-// A user with no connection is an error rather than a silent no-op.
 let err = manager.send_to_user("bob", Message::text("hi")).await.unwrap_err();
-assert!(matches!(err, WebSocketError::UserNotConnected(who) if who == "bob"));
-
-manager.remove_connection(&conn.id).await;
-assert_eq!(manager.connection_count().await, 0);
+assert!(matches!(err, WebSocketError::UserNotConnected(_)));
 # Ok(())
 # }
 ```
 
-`remove_connection` also takes the connection out of every room it was in,
-so you do not have to track that yourself.
-
-Both `broadcast` and `send_to_user` snapshot the connection handles under
-the read lock and release it before sending anything, so a slow delivery
-never holds the registry while other tasks are trying to connect or
-disconnect.
-
-`broadcast` returns `WebSocketError::PartialSend { failed }` if any
-connection could not be sent to, having tried all of them first. A failure
-there means that connection has no live subscription, which is a write loop
-that has exited and a connection that wants removing.
-
-## Rooms
+### Rooms
 
 ```rust
 use toxi_realtime::{Message, WebSocketManager};
@@ -345,8 +86,6 @@ let (bob, _b) = manager.connect(Some("bob".into())).await;
 
 rooms.join_room("lobby", alice.id.clone()).await?;
 rooms.join_room("lobby", bob.id.clone()).await?;
-assert_eq!(rooms.room_member_count("lobby").await, 2);
-
 rooms.broadcast_to_room("lobby", Message::text("hello room"), &manager).await?;
 
 rooms.leave_room("lobby", &alice.id).await?;
@@ -355,120 +94,90 @@ assert_eq!(rooms.room_member_count("lobby").await, 1);
 # }
 ```
 
-`join_room` creates the room if it is not there, so `create_room` is only
-needed for a room you want to exist before anyone is in it.
+`join_room` creates the room if needed, and a room is removed when its last
+member leaves. `remove_connection` takes a connection out of every room.
 
-**Rooms hold connection ids, not connections.** That is why
-`broadcast_to_room` takes the manager: it reads the member ids from the
-room and then looks each one up in the registry. An id in a room with no
-connection behind it is skipped.
-
-`leave_room` deletes the room once its last member leaves, so
-`list_rooms()` shows only rooms with somebody in them and a long-running
-server does not accumulate empty ones. A room is a `HashSet` of ids, so
-joining twice is joining once.
-
-`broadcast_to_room` is best effort: it does not report connections it could
-not reach, where `WebSocketManager::broadcast` does.
-
-## Pub/sub
-
-A set of named broadcast channels carrying `Event`s, inside one process:
+### Messages
 
 ```rust
 use serde_json::json;
-use toxi_realtime::{Event, EventType, PubSub};
+use toxi_realtime::Message;
 
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let pubsub = PubSub::new();
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let text = Message::text("hello");
+let data = Message::json(json!({ "content": "hello" }));
 
-// Subscribe first. See below.
-let mut sub = pubsub.subscribe("news").await;
+assert_eq!(text.as_text(), Some("hello"));
+assert_eq!(data.as_text(), Some("hello"));
 
-let delivered = pubsub.publish("news", Event::message("news", json!({"body": "hi"}))).await?;
-assert_eq!(delivered, 1, "publish returns the number of subscribers it reached");
-
-let event = sub.recv().await?;
-assert_eq!(event.channel, "news");
-assert_eq!(event.event_type, EventType::Message);
-assert_eq!(event.data["body"], "hi");
+// Convert to and from tungstenite frames.
+let frame = text.to_ws_message()?;
+let back = Message::from_ws_message(frame)?;
+assert_eq!(back.as_text(), Some("hello"));
 # Ok(())
 # }
 ```
 
-**Subscribe before you publish.** A broadcast channel delivers to the
-receivers that exist when the message is sent, so an event published to a
-channel nobody is listening to is not queued for a subscriber that arrives
-later. `publish` answers `Ok(0)` and the event is gone:
+A text frame that parses as JSON comes back as `Message::Json`, so read it
+with `as_text` rather than matching on the variant.
+
+### Slow clients
+
+Each connection buffers 100 messages by default. When a client falls
+behind, the oldest messages are dropped and the next `recv` returns
+`Received::Lagged { count }` so you can resend a snapshot. The sender is
+never blocked. Set a bigger buffer for bursty feeds:
+
+```rust
+use toxi_realtime::WebSocketManager;
+
+let manager = WebSocketManager::with_capacity(1024);
+assert_eq!(manager.capacity(), 1024);
+```
+
+See [Backpressure](docs/backpressure.md) for details.
+
+### Pub/sub
 
 ```rust
 use serde_json::json;
 use toxi_realtime::{Event, PubSub};
 
 # #[tokio::main]
-# async fn main() {
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let pubsub = PubSub::new();
-let delivered = pubsub
-    .publish("quiet", Event::message("quiet", json!({})))
-    .await
-    .expect("nobody listening is not a failure to deliver");
-assert_eq!(delivered, 0);
+let mut sub = pubsub.subscribe("news").await;
+
+let reached = pubsub.publish("news", Event::message("news", json!({ "body": "hi" }))).await?;
+assert_eq!(reached, 1);
+
+let event = sub.recv().await?;
+assert_eq!(event.data["body"], "hi");
+# Ok(())
 # }
 ```
 
-So read the count, not the `Result`, when a channel with no listeners is
-worth knowing about, and decide per channel whether that is worth logging.
+Subscribe before you publish: an event sent to a channel with no
+subscribers is not kept, and `publish` returns `Ok(0)`.
 
-Channels buffer 100 events by default, and `PubSub::with_capacity` changes
-it for channels created after the call. A channel is created on first use
-by either `subscribe` or `publish`.
-
-**`Subscriber::recv` reports a gap as an error**, unlike the WebSocket
-`Subscription`:
-
-```rust
-use toxi_realtime::RealtimeError;
-
-# fn handle(result: Result<toxi_realtime::Event, RealtimeError>) {
-match result {
-    Ok(_event) => {}
-    // The subscriber fell behind; n events were overwritten.
-    Err(RealtimeError::Lagged(_n)) => {}
-    // Every Channel for this subscriber is gone.
-    Err(RealtimeError::Disconnected) => {}
-    Err(_) => {}
-}
-# }
-# fn main() {}
-```
-
-`RealtimeError::Lagged(n)` is recoverable: the next `recv` returns the
-oldest event still held. `RealtimeError::Disconnected` is the end.
-
-The rest of the API: `channels()` lists the names, `subscriber_count(name)`
-is `None` for a channel that does not exist and `Some(n)` for one that
-does, and `remove_channel(name)` drops it, which disconnects its
-subscribers once the last `Arc<Channel>` goes.
-
-## Server-sent events
-
-`SseEvent` builds the `text/event-stream` wire format. It does not open a
-connection and does not hold a stream:
+### Server-sent events
 
 ```rust
 use toxi_realtime::SseEvent;
 
-# fn main() {
 let event = SseEvent::new("Hello").id("42").event("greeting");
 assert_eq!(event.to_sse_string(), "id: 42\nevent: greeting\ndata: Hello\n\n");
-# }
 ```
 
-`SseConfig` carries the `keep_alive` and `retry` an endpoint is expected to
-honour, and `SseStream` holds one. Writing the bytes to a response is the
-application's. See [docs/sse.md](docs/sse.md).
+`SseEvent` only formats events. Writing them to a response is up to your
+handler. See [Server-sent events](docs/sse.md).
+
+## Docs
+
+- [Driving a socket](docs/driving-a-socket.md)
+- [Backpressure](docs/backpressure.md)
+- [Server-sent events](docs/sse.md)
 
 [Docs](https://rust-toxi.dev/docs/toxi-realtime) ·
 [Repo](https://github.com/toxi-rs/toxi-realtime) ·
-[Changelog](https://github.com/toxi-rs/toxi-realtime/blob/main/CHANGELOG.md)
+[Changelog](CHANGELOG.md)

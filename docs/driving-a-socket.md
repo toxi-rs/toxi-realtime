@@ -1,20 +1,15 @@
 # Driving a real socket
 
-This crate stops at the edge of the socket. Upgrading the request is
-`toxi-core`'s `WebSocketUpgrade`, and the read and write loop over the
-resulting `tokio_tungstenite` stream is yours. This is the shape of it.
+Upgrading the request is done by `toxi-core`'s `WebSocketUpgrade`. The
+read and write loop over the resulting `tokio_tungstenite` stream is yours,
+and this page shows its shape.
 
-See the [README](../README.md) for connections, subscriptions and
-backpressure.
-
-The loop is yours. Split it in two, so a slow write cannot block reads:
+Split the loop in two, so a slow write cannot block reads:
 the read half takes frames off the socket and feeds
 `Message::from_ws_message` into your application, and the write half takes
 messages off the `Subscription` and writes `Message::to_ws_message` out.
 
-The write half is where everything in this crate meets the socket, and it
-is small enough to show in full. `write` here stands for whatever your
-socket sink is:
+Here is a complete write half. `write` stands for your socket sink:
 
 ```rust
 use toxi_realtime::{Message, Received, Subscription, WebSocketError};

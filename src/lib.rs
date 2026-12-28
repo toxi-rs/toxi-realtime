@@ -1,71 +1,47 @@
 //! # Toxi Realtime
 //!
-//! The fan-out and the bookkeeping behind pushing to a browser: WebSocket
-//! connections with rooms, an in-process pub/sub, and server-sent event
-//! formatting.
+//! Push messages to browsers: WebSocket connections with rooms and per-user
+//! sends, an in-process pub/sub, and server-sent event formatting.
 //!
-//! The [README] is the tutorial. This page is the map.
+//! ```rust
+//! use toxi_realtime::{Message, Received, WebSocketManager};
 //!
-//! [README]: https://github.com/toxi-rs/toxi-realtime/blob/main/README.md
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let manager = WebSocketManager::new();
+//! let (_conn, mut sub) = manager.connect(Some("alice".into())).await;
 //!
-//! ## What this is not
+//! manager.send_to_user("alice", Message::text("hi")).await?;
 //!
-//! It is not the socket. Upgrading an HTTP request is `toxi-core`'s
-//! `WebSocketUpgrade`, and the read and write loop over the resulting
-//! stream is yours; [`Message::to_ws_message`] and
-//! [`Message::from_ws_message`] cross between these types and
-//! `tokio_tungstenite`'s.
+//! match sub.recv().await? {
+//!     Received::Message(msg) => assert_eq!(msg.as_text(), Some("hi")),
+//!     Received::Lagged { count } => println!("missed {count}"),
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
-//! It is also entirely in process. [`PubSub`] is a set of tokio broadcast
-//! channels and [`WebSocketManager`] is a map behind a lock, so nothing
-//! crosses a process or machine boundary. Two instances behind a load
-//! balancer do not see each other's messages. Put Redis or NATS
-//! underneath if you run more than one.
-//!
-//! ## The pieces
+//! Upgrading the HTTP request is `toxi-core`'s `WebSocketUpgrade`; the read
+//! and write loop over the socket is yours, and
+//! [`Message::to_ws_message`] and [`Message::from_ws_message`] convert to
+//! and from `tokio_tungstenite` frames. Everything runs in one process, so
+//! use Redis or NATS between instances if you run more than one.
 //!
 //! | Type | What it is |
 //! |------|------------|
 //! | [`WebSocketConnection`] | The sending half of one connection. |
 //! | [`Subscription`] | The receiving half, which your write loop reads. |
-//! | [`Received`] | A message, or notice that some were dropped. |
-//! | [`Message`] | What travels: text, JSON, binary, ping, pong, close. |
-//! | [`WebSocketManager`] | The registry of live connections, plus rooms. |
-//! | [`websocket::RoomManager`] | Named groups of connection ids. |
+//! | [`Received`] | A message, or a count of messages dropped. |
+//! | [`Message`] | Text, JSON, binary, ping, pong or close. |
+//! | [`WebSocketManager`] | Live connections, broadcast, per-user sends. |
+//! | [`websocket::RoomManager`] | Named groups of connections. |
 //! | [`PubSub`] | Named broadcast channels carrying [`Event`]s. |
 //! | [`SseEvent`] | Server-sent event formatting. |
 //!
-//! ## Backpressure in one paragraph
-//!
-//! A connection buffers [`DEFAULT_CHANNEL_CAPACITY`] messages, or whatever
-//! [`WebSocketConnection::with_capacity`] was given. A client that stops
-//! reading fills its buffer and loses the oldest messages; the sender is
-//! never blocked, because one slow client must not stall the server. The
-//! reader is told through [`Received::Lagged`], which is a variant of the
-//! ordinary result rather than an error, so it cannot be ignored by
-//! accident.
-//!
-//! ```rust
-//! use toxi_realtime::{Message, Received, WebSocketConnection};
-//!
-//! # #[tokio::main]
-//! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
-//! for i in 0..20 {
-//!     conn.send(Message::text(format!("m{i}")))?;
-//! }
-//!
-//! match sub.recv().await? {
-//!     Received::Lagged { count } => assert_eq!(count, 16),
-//!     Received::Message(m) => panic!("the gap went unreported: {m:?}"),
-//! }
-//! assert_eq!(sub.missed(), 16);
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! Note that [`pubsub::Subscriber::recv`] reports a gap the other way, as
-//! [`RealtimeError::Lagged`].
+//! A connection buffers [`DEFAULT_CHANNEL_CAPACITY`] messages. A client
+//! that falls behind loses the oldest ones and gets [`Received::Lagged`]
+//! on its next read. [`pubsub::Subscriber::recv`] reports the same thing
+//! as [`RealtimeError::Lagged`].
 
 /// Server-Sent Events support.
 pub mod sse;
@@ -119,8 +95,7 @@ pub enum RealtimeError {
 /// Convenience alias for realtime operation results.
 pub type Result<T> = std::result::Result<T, RealtimeError>;
 
-/// The README is compiled by `cargo test --doc`, so an example that stops
-/// compiling fails the build rather than the reader.
+// The README and docs pages are compiled as doctests.
 #[cfg(doctest)]
 mod prose {
     #[doc = include_str!("../README.md")]
@@ -131,4 +106,7 @@ mod prose {
 
     #[doc = include_str!("../docs/driving-a-socket.md")]
     pub struct DrivingASocket;
+
+    #[doc = include_str!("../docs/backpressure.md")]
+    pub struct Backpressure;
 }

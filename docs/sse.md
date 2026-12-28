@@ -1,13 +1,10 @@
 # Server-sent events
 
-The one-way half of pushing to a browser: the server writes events down a
-long-lived HTTP response and the browser's `EventSource` reads them. No
-upgrade, no frames, and the browser reconnects on its own.
+Server-sent events stream one way: the server writes events down a
+long-lived HTTP response and the browser's `EventSource` reads them. The
+browser reconnects on its own.
 
-See the [README](../README.md) for WebSockets, which are the two-way half.
-
-`SseEvent` formats the wire format. It does not open a connection or hold
-a stream:
+`SseEvent` produces the wire format. It does not open a connection:
 
 ```rust
 use toxi_realtime::SseEvent;
@@ -33,8 +30,7 @@ assert_eq!(multi.to_sse_string(), "data: one\ndata: two\n\n");
 the output is id, event, retry, then data, and the blank line at the end is
 what tells the browser the event is complete.
 
-`SseConfig` carries a `keep_alive` of 30 seconds and a `retry` of 3000
-milliseconds. `SseStream` holds one and gives it back through `config()`;
-producing the bytes and writing them to a response is the application's,
-so read `SseConfig` as the settings you are expected to honour rather than
-as settings something here is applying for you.
+`SseConfig` holds a `keep_alive` of 30 seconds and a `retry` of 3000
+milliseconds, and `SseStream` gives it back through `config()`. These are
+settings for your handler to apply; nothing in this crate writes to the
+response for you.
