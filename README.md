@@ -71,6 +71,12 @@ assert!(matches!(err, WebSocketError::UserNotConnected(_)));
 # }
 ```
 
+A user can have several connections (tabs, devices). `send_to_user`
+delivers to every live one. A connection whose subscription has been
+dropped is removed from the manager and its rooms on the way, and does not
+stop the others. It returns `UserNotConnected` only when the user has no
+live connection left.
+
 ### Rooms
 
 ```rust

@@ -40,8 +40,6 @@ async fn connection_count_tracks_lifecycle() {
     assert_eq!(manager.connection_count().await, 0);
 }
 
-use super::*;
-
 /// A reader that falls behind must be told, not quietly skipped past.
 /// Silent loss is the worst failure a realtime channel has available.
 #[tokio::test]
@@ -100,4 +98,46 @@ async fn a_closed_connection_ends_the_subscription() {
     let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
     drop(conn);
     assert!(matches!(sub.recv().await, Err(WebSocketError::Closed)));
+}
+
+#[tokio::test]
+async fn send_to_user_reaches_every_live_connection_and_prunes_dead_ones() {
+    let manager = WebSocketManager::new();
+    let mut live = Vec::new();
+    for i in 0..6 {
+        let (conn, sub) = WebSocketConnection::new(Some("u1".to_string()));
+        let conn = Arc::new(conn);
+        manager.add_connection(conn.clone()).await;
+        manager.room_manager().join_room("lobby", conn.id.clone()).await.unwrap();
+        // every other one has hung up
+        if i % 2 == 0 {
+            live.push(sub);
+        }
+    }
+    let (other, _keep) = WebSocketConnection::new(Some("u2".to_string()));
+    manager.add_connection(Arc::new(other)).await;
+
+    manager
+        .send_to_user("u1", Message::text("hi"))
+        .await
+        .expect("delivered to the live ones");
+
+    for sub in &mut live {
+        let got = sub.next_message().await.unwrap();
+        assert_eq!(got.as_text(), Some("hi"));
+    }
+    assert_eq!(manager.connection_count().await, 4, "dead connections were kept");
+    assert_eq!(manager.room_manager().room_member_count("lobby").await, 3);
+}
+
+#[tokio::test]
+async fn a_user_with_only_dead_connections_is_not_connected() {
+    let manager = WebSocketManager::new();
+    let (conn, sub) = WebSocketConnection::new(Some("u1".to_string()));
+    manager.add_connection(Arc::new(conn)).await;
+    drop(sub);
+
+    let err = manager.send_to_user("u1", Message::text("hi")).await.unwrap_err();
+    assert!(matches!(err, WebSocketError::UserNotConnected(ref u) if u == "u1"), "{err}");
+    assert_eq!(manager.connection_count().await, 0);
 }

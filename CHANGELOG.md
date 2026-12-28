@@ -17,6 +17,7 @@ which remains the full documentation hub.
 
 - `PubSub::publish` and `Channel::publish` return `Ok(0)` when a channel has no subscribers, instead of an error.
 - A client that falls behind is now told how many messages it missed.
+- `WebSocketManager::send_to_user` delivers to every live connection the user has. Connections whose subscription is gone are removed from the manager and their rooms instead of stopping the send, and `UserNotConnected` is returned only when no live connection is left.
 
 ### Changed
 
