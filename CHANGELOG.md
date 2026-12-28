@@ -20,7 +20,7 @@ which remains the full documentation hub.
 
 ### Changed
 
-- **Breaking:** `WebSocketConnection::new` returns `(Self, Subscription)` instead of `(Self, broadcast::Receiver<Message>)`. Use `Subscription::into_inner()` to get the receiver. See BREAKING-4.0.0.md.
+- **Breaking:** `WebSocketConnection::new` returns `(Self, Subscription)` instead of `(Self, broadcast::Receiver<Message>)`. Use `Subscription::into_inner()` to get the receiver. See [BREAKING-4.0.0.md](https://github.com/toxi-rs/toxi/blob/main/BREAKING-4.0.0.md).
 - **Breaking:** `RealtimeError::SendError` is removed, since `publish` no longer fails when nobody is subscribed.
 - Dropped the unused `tokio-stream`, `futures` and `async-trait` dependencies.
 - Moved to the 4 series with the rest of the framework.
