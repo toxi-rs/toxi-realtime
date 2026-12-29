@@ -102,7 +102,7 @@ impl Subscriber {
     /// - [`RealtimeError::Lagged(n)`](crate::RealtimeError::Lagged): the
     ///   buffer overwrote `n` events. Recoverable; the next call returns
     ///   the oldest event still held.
-    /// - [`RealtimeError::Disconnected`](crate::RealtimeError::Disconnected):
+    /// - [`RealtimeError::Disconnected`]:
     ///   every [`Channel`] feeding this subscriber is gone. The end.
     pub async fn recv(&mut self) -> Result<Event> {
         match self.receiver.recv().await {

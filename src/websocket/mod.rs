@@ -11,7 +11,6 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
-/// Room/channel management for WebSocket connections.
 pub mod rooms;
 
 /// Re-export of room types.

@@ -47,7 +47,6 @@
 pub mod sse;
 /// Publish/subscribe messaging.
 pub mod pubsub;
-/// Event types for realtime messaging.
 pub mod event;
 /// WebSocket support.
 pub mod websocket;
