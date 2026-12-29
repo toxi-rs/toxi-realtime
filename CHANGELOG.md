@@ -24,6 +24,7 @@ which remains the full documentation hub.
 - **Breaking:** `WebSocketConnection::new` returns `(Self, Subscription)` instead of `(Self, broadcast::Receiver<Message>)`. Use `Subscription::into_inner()` to get the receiver. See [BREAKING-4.0.0.md](https://github.com/toxi-rs/toxi/blob/main/BREAKING-4.0.0.md).
 - **Breaking:** `RealtimeError::SendError` is removed, since `publish` no longer fails when nobody is subscribed. Delete match arms that name it.
 - **Breaking:** `PubSub::publish` and `Channel::publish` refuse an event whose `channel` differs from the channel it is published to, with the new `RealtimeError::ChannelMismatch { event, channel }`. Nothing is sent and no channel is created. An exhaustive `match` on `RealtimeError` needs an arm for it.
+- **Breaking:** `RealtimeError::ChannelNotFound` is removed. No call returns it: `publish` and `subscribe` create a channel on first use, and `subscriber_count` answers `None` for a channel that does not exist. Delete match arms that name it.
 - **Breaking:** `WebSocketError` has a new `Closed` variant. An exhaustive `match` needs an arm for it or a `_`.
 - Dropped the unused `tokio-stream`, `futures` and `async-trait` dependencies.
 - Moved to the 4 series with the rest of the framework.

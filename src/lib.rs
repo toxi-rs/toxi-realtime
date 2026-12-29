@@ -73,10 +73,6 @@ use thiserror::Error;
 /// The WebSocket side has its own: [`WebSocketError`].
 #[derive(Error, Debug)]
 pub enum RealtimeError {
-    /// No channel under that name.
-    #[error("Channel not found: {0}")]
-    ChannelNotFound(String),
-
     /// Every [`Channel`] feeding this subscriber is gone. The end.
     #[error("Subscriber disconnected")]
     Disconnected,
