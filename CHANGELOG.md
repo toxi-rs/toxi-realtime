@@ -6,6 +6,8 @@ which remains the full documentation hub.
 
 ## 4.0.0 - 2026-12-20
 
+WebSocket and pub/sub with bounded per-connection buffers, and readers that know when they fell behind.
+
 ### Added
 
 - `WebSocketConnection::with_capacity` and `WebSocketManager::with_capacity` set the per-connection message buffer. The default, `DEFAULT_CHANNEL_CAPACITY`, is 100.
