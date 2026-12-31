@@ -14,7 +14,7 @@ use uuid::Uuid;
 pub mod rooms;
 
 /// Re-export of room types.
-pub use rooms::{Room, RoomManager};
+pub use rooms::{Room, RoomDelivery, RoomManager};
 
 mod manager;
 pub use manager::WebSocketManager;
@@ -92,7 +92,49 @@ impl Message {
         }
     }
 
+    /// A frame off the socket, as it came: a text frame is always
+    /// [`Message::Text`], JSON or not, and a binary frame is
+    /// [`Message::Binary`].
+    ///
+    /// This is the one to use for a protocol that speaks JSON in text
+    /// frames: every frame arrives in the same shape, and
+    /// [`decode_json`](Self::decode_json) decodes it.
+    ///
+    /// ```rust
+    /// use tokio_tungstenite::tungstenite::Message as WsMessage;
+    /// use toxi_realtime::Message;
+    ///
+    /// let msg = Message::from_ws_frame(WsMessage::Text(r#"{"x":1}"#.into())).unwrap();
+    /// assert!(matches!(msg, Message::Text { .. }));
+    /// let value: serde_json::Value = msg.decode_json().unwrap().unwrap();
+    /// assert_eq!(value["x"], 1);
+    /// ```
+    pub fn from_ws_frame(msg: WsMessage) -> Result<Self> {
+        match msg {
+            WsMessage::Text(text) => Ok(Message::Text { content: Arc::new(text) }),
+            other => Self::from_ws_message(other),
+        }
+    }
+
+    /// Decode the payload as JSON into `T`, whichever variant holds it.
+    ///
+    /// `None` for a message with no text or JSON payload (binary, ping,
+    /// pong, close), `Some(Err(..))` for text that is not valid JSON for
+    /// `T`.
+    pub fn decode_json<T: serde::de::DeserializeOwned>(&self) -> Option<Result<T>> {
+        match self {
+            Message::Text { content } => Some(serde_json::from_str(content).map_err(Into::into)),
+            Message::Json { data } => Some(T::deserialize(&**data).map_err(Into::into)),
+            _ => None,
+        }
+    }
+
     /// Parse from a `tungstenite::Message`.
+    ///
+    /// A text frame that parses as JSON, a bare number or string included,
+    /// becomes [`Message::Json`]; any other text becomes [`Message::Text`].
+    /// For one shape for every text frame use
+    /// [`from_ws_frame`](Self::from_ws_frame).
     pub fn from_ws_message(msg: WsMessage) -> Result<Self> {
         match msg {
             WsMessage::Text(text) => {

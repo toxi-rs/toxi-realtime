@@ -51,6 +51,16 @@ impl Room {
     }
 }
 
+/// What [`RoomManager::broadcast_to_room_report`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RoomDelivery {
+    /// Connections the message went into the buffer of.
+    pub delivered: usize,
+    /// Ids of connections with no live subscription left.
+    pub failed: Vec<String>,
+}
+
 /// Every room, and who is in it.
 ///
 /// ```rust
@@ -138,10 +148,12 @@ impl RoomManager {
 
     /// Send a message to every member of a room.
     ///
-    /// Best effort: an id in the room with no connection behind it is
-    /// skipped, and nothing is reported about connections that could not
-    /// be reached. [`WebSocketManager::broadcast`](super::WebSocketManager::broadcast)
-    /// does report those.
+    /// Every member is tried. If any had no live subscription (its write
+    /// loop has exited), the result is
+    /// [`WebSocketError::PartialSend`] with how many, the same as
+    /// [`WebSocketManager::broadcast`](super::WebSocketManager::broadcast).
+    /// An id in the room with no connection registered is skipped. For the
+    /// ids that failed, use [`broadcast_to_room_report`](Self::broadcast_to_room_report).
     ///
     /// Member IDs and connection handles are snapshotted under short-lived
     /// read locks before any delivery. The previous implementation held the
@@ -150,6 +162,47 @@ impl RoomManager {
     /// before connections, opposite to `remove_connection`, with the
     /// consequence that concurrent broadcast and disconnect could deadlock.
     pub async fn broadcast_to_room(&self, room_name: &str, message: Message, manager: &super::WebSocketManager) -> Result<()> {
+        let report = self.broadcast_to_room_report(room_name, message, manager).await?;
+        match report.failed.len() {
+            0 => Ok(()),
+            failed => Err(WebSocketError::PartialSend { failed }),
+        }
+    }
+
+    /// [`broadcast_to_room`](Self::broadcast_to_room), returning who got it
+    /// and who did not.
+    ///
+    /// `Err` only for a room that does not exist. A failed connection has
+    /// no live subscription; remove it with
+    /// [`WebSocketManager::remove_connection`](super::WebSocketManager::remove_connection).
+    ///
+    /// ```rust
+    /// use toxi_realtime::{Message, WebSocketManager};
+    ///
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let manager = WebSocketManager::new();
+    /// let rooms = manager.room_manager();
+    /// let (alive, _sub) = manager.connect(None).await;
+    /// let (gone, sub) = manager.connect(None).await;
+    /// rooms.join_room("lobby", alive.id.clone()).await?;
+    /// rooms.join_room("lobby", gone.id.clone()).await?;
+    /// drop(sub); // its write loop ended
+    ///
+    /// let report = rooms.broadcast_to_room_report("lobby", Message::text("hi"), &manager).await?;
+    /// assert_eq!(report.delivered, 1);
+    /// for id in &report.failed {
+    ///     manager.remove_connection(id).await;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn broadcast_to_room_report(
+        &self,
+        room_name: &str,
+        message: Message,
+        manager: &super::WebSocketManager,
+    ) -> Result<RoomDelivery> {
         let member_ids: Vec<String> = {
             let rooms = self.rooms.read().await;
             match rooms.get(room_name) {
@@ -166,10 +219,14 @@ impl RoomManager {
                 .collect()
         };
 
+        let mut report = RoomDelivery::default();
         for conn in &targets {
-            let _ = conn.send(message.clone());
+            match conn.send(message.clone()) {
+                Ok(()) => report.delivered += 1,
+                Err(_) => report.failed.push(conn.id.clone()),
+            }
         }
-        Ok(())
+        Ok(report)
     }
 
     /// Get the list of connection IDs in a room.

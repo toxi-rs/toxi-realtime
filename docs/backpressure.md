@@ -100,7 +100,9 @@ treated as one.
   the write loop.
 - `WebSocketManager::broadcast` tries every connection and then returns
   `WebSocketError::PartialSend { failed }` if any had no live subscription.
-  `broadcast_to_room` does not report failures.
+  `broadcast_to_room` does the same for one room, and
+  `broadcast_to_room_report` returns a `RoomDelivery` with the number
+  delivered and the ids that failed, so you can remove them.
 
 ## Raw channels
 

@@ -94,6 +94,11 @@ rooms.join_room("lobby", alice.id.clone()).await?;
 rooms.join_room("lobby", bob.id.clone()).await?;
 rooms.broadcast_to_room("lobby", Message::text("hello room"), &manager).await?;
 
+// who got it, and the ids whose write loop has ended
+let report = rooms.broadcast_to_room_report("lobby", Message::text("again"), &manager).await?;
+assert_eq!(report.delivered, 2);
+assert!(report.failed.is_empty());
+
 rooms.leave_room("lobby", &alice.id).await?;
 assert_eq!(rooms.room_member_count("lobby").await, 1);
 # Ok(())
@@ -124,8 +129,13 @@ assert_eq!(back.as_text(), Some("hello"));
 # }
 ```
 
-A text frame that parses as JSON comes back as `Message::Json`, so read it
-with `as_text` rather than matching on the variant.
+Reading frames off the socket, use `Message::from_ws_frame`: every text
+frame comes back as `Message::Text`, JSON or not, and
+`msg.decode_json::<T>()` decodes it, so a protocol that sends JSON in text
+frames has one shape to handle. `decode_json` reads a `Message::Json` too.
+Going out, `Message::json(value)` is written as one text frame holding the
+JSON. The older `from_ws_message` turns any text that parses as JSON into
+`Message::Json` and the rest into `Message::Text`.
 
 ### Slow clients
 

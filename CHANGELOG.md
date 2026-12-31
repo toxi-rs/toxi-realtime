@@ -4,6 +4,17 @@ Per-crate history extracted from the monolith changelog
 ([toxi-rs/toxi-realtime](https://github.com/toxi-rs/toxi-realtime/blob/main/CHANGELOG.md)),
 which remains the full documentation hub.
 
+## Unreleased
+
+### Added
+
+- `RoomManager::broadcast_to_room_report` returns a `RoomDelivery`: how many connections got the message and the ids of those whose write loop has ended.
+- `Message::from_ws_frame` reads a socket frame in one shape: every text frame is `Message::Text`, JSON or not. `Message::decode_json::<T>()` decodes a `Text` or `Json` message, so a protocol speaking JSON in text frames handles one variant. `Message::json(value)` still goes out as one text frame of JSON.
+
+### Changed
+
+- `RoomManager::broadcast_to_room` tries every member and returns `WebSocketError::PartialSend { failed }` when some had no live subscription, like `WebSocketManager::broadcast`.
+
 ## 4.0.0 - 2026-12-20
 
 WebSocket and pub/sub with bounded per-connection buffers, and readers that know when they fell behind.

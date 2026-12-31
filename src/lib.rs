@@ -23,7 +23,7 @@
 //!
 //! Upgrading the HTTP request is `toxi-core`'s `WebSocketUpgrade`; the read
 //! and write loop over the socket is yours, and
-//! [`Message::to_ws_message`] and [`Message::from_ws_message`] convert to
+//! [`Message::to_ws_message`] and [`Message::from_ws_frame`] convert to
 //! and from `tokio_tungstenite` frames. Everything runs in one process, so
 //! use Redis or NATS between instances if you run more than one.
 //!

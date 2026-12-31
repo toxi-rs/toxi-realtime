@@ -6,7 +6,8 @@ and this page shows its shape.
 
 Split the loop in two, so a slow write cannot block reads:
 the read half takes frames off the socket and feeds
-`Message::from_ws_message` into your application, and the write half takes
+`Message::from_ws_frame` into your application (every text frame is
+`Message::Text`; decode JSON with `decode_json`), and the write half takes
 messages off the `Subscription` and writes `Message::to_ws_message` out.
 
 Here is a complete write half. `write` stands for your socket sink:
